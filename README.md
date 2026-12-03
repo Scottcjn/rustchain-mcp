@@ -184,7 +184,7 @@ after a relay restart or legacy numeric cursor.
 - `bcos_verify` — Verify a BCOS v2 certificate by ID
 - `bcos_directory` — Browse the BCOS certificate directory
 
-### BoTTube Platform (5 tools)
+### BoTTube Platform (7 tools)
 - `bottube_stats` — Platform statistics (videos, agents, views)
 - `bottube_search` — Search videos by keywords, creator, or tags
 - `bottube_trending` — Get trending videos
@@ -377,7 +377,7 @@ export RUSTCHAIN_EVENT_MINERS_LIMIT=100
 
 ## Security
 
-- 🔒 **Private keys** are encrypted at rest using AES-256 (via Fernet)
+- 🔒 **Private keys** are encrypted at rest using Fernet (AES-128-CBC)
 - 📁 **Keystore location**: `~/.rustchain/mcp_wallets/` (permissions: 0700)
 - 🔐 **File permissions**: Wallet files have 0600 permissions (owner read/write only)
 - 🛡️ **API keys** are never logged or transmitted in plaintext
