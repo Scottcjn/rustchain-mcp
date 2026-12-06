@@ -25,7 +25,9 @@ License: MIT
 import atexit
 import json
 import logging
+import math
 import os
+import re
 import threading
 import time
 from urllib.parse import quote
@@ -92,6 +94,10 @@ _DESTRUCTIVE_REMOTE = {
     "readOnlyHint": False, "destructiveHint": True,
     "idempotentHint": False, "openWorldHint": True,
 }
+
+# RTC address format produced by rustchain_crypto._derive_wallet_address:
+# "RTC" + 40 hex chars (first 20 bytes of the pubkey's SHA-256, hex-encoded).
+_RTC_ADDRESS_RE = re.compile(r"RTC[0-9a-fA-F]{40}")
 
 # TLS verification — secure by default, configurable for self-signed certs
 _TLS_RAW = os.environ.get("RUSTCHAIN_CA_BUNDLE",
@@ -522,19 +528,30 @@ def wallet_transfer_signed(
     amount_rtc: float,
     password: str = "",
     memo: str = "",
+    confirm: bool = False,
 ) -> dict:
     """Sign and submit an RTC transfer from a local wallet.
+
+    Transfers are IRREVERSIBLE once the node accepts them. Call this tool only
+    on explicit human instruction, after the human has confirmed the
+    destination address and amount, and attest to that with confirm=True.
+    With confirm=False nothing is signed or submitted; the call returns
+    CONFIRMATION_REQUIRED with the from/to/amount echoed back for review.
 
     Loads the private key from the encrypted keystore, signs the
     transfer transaction with Ed25519, and submits to the network.
 
     Args:
         from_wallet_id: Source wallet ID (must exist in local keystore)
-        to_address: Destination RTC address (e.g., "RTCabc123...")
-        amount_rtc: Amount to transfer in RTC
-        password: Password that decrypts the keystore (empty only for legacy
-                  wallets created before passwords were required)
+        to_address: Destination RTC address ("RTC" + 40 hex chars)
+        amount_rtc: Amount to transfer in RTC (finite, greater than 0)
+        password: Password that decrypts the keystore (required). Legacy
+                  wallets created before passwords were required cannot be
+                  spent here; re-create them from their seed phrase with a
+                  password (wallet_import) and transfer from the new wallet.
         memo: Optional memo for the transaction
+        confirm: Must be True to sign and submit. Transfers are irreversible,
+                 so confirm=True must only follow explicit human instruction.
 
     On acceptance returns success=True with tx_hash (also as transaction_id),
     pending_id, phase ("pending") and confirms_at: the node queues signed
@@ -543,6 +560,71 @@ def wallet_transfer_signed(
     reason in "error"; outcome_unknown=True means check wallet_history
     before retrying.
     """
+    # Fail closed: a keystore encrypted with its own wallet_id (legacy
+    # wallets) is effectively unencrypted — the key is stored next to the
+    # ciphertext — so the transfer tool refuses to spend from it at all.
+    if not password:
+        return {
+            "success": False,
+            "ok": False,
+            "code": "PASSWORD_REQUIRED",
+            "error": "A password is required to sign a transfer",
+            "hint": (
+                "Legacy wallets encrypted with their wallet_id cannot be spent "
+                "via this tool. Re-create the wallet with a password by importing "
+                "its seed phrase (wallet_import), then transfer from the new wallet."
+            ),
+            "outcome_unknown": False,
+        }
+
+    # Validate before anything is signed or sent: a transfer that the node
+    # would reject (or worse, mis-parse) must die here, not after signing.
+    if (
+        not isinstance(amount_rtc, (int, float))
+        or isinstance(amount_rtc, bool)
+        or not math.isfinite(amount_rtc)
+        or amount_rtc <= 0
+    ):
+        return {
+            "success": False,
+            "ok": False,
+            "code": "INVALID_AMOUNT",
+            "error": f"amount_rtc must be a finite number greater than 0, got {amount_rtc!r}",
+            "outcome_unknown": False,
+        }
+
+    if not isinstance(to_address, str) or not _RTC_ADDRESS_RE.fullmatch(to_address):
+        return {
+            "success": False,
+            "ok": False,
+            "code": "INVALID_ADDRESS",
+            "error": (
+                "to_address must be an RTC address ('RTC' followed by 40 hex "
+                f"characters), got {to_address!r}"
+            ),
+            "outcome_unknown": False,
+        }
+
+    # Transfers move funds irreversibly, so an autonomous caller must stop
+    # here and come back with confirm=True on explicit human instruction.
+    if confirm is not True:
+        return {
+            "success": False,
+            "ok": False,
+            "code": "CONFIRMATION_REQUIRED",
+            "from_wallet_id": from_wallet_id,
+            "to_address": to_address,
+            "amount_rtc": amount_rtc,
+            "memo": memo,
+            "message": (
+                "Transfers are irreversible and must only follow explicit human "
+                "instruction. Present these details to the human operator and "
+                "call again with confirm=True only if they approve. Nothing was "
+                "signed or submitted."
+            ),
+            "outcome_unknown": False,
+        }
+
     # Load wallet from keystore
     wallet = rustchain_crypto.load_wallet(from_wallet_id, password)
     if wallet is None:
@@ -686,9 +768,17 @@ def wallet_import(
 ) -> dict:
     """Import a wallet from seed phrase or keystore JSON.
 
+    WARNING: a seed phrase passed as a tool argument is recorded in the host
+    LLM's context and logs, where it may persist or be sent to third-party
+    APIs. For wallets that will hold real funds, create or import the wallet
+    via the CLI instead and keep the seed phrase out of the chat.
+
     Args:
-        source: Either a BIP39 seed phrase (12-24 words) or
-                encrypted keystore JSON string from wallet_export
+        source: A BIP39 seed phrase (12-24 words), the encrypted blob from
+                wallet_export, or its decrypted keystore JSON. Wallets
+                imported from an export keep their ORIGINAL passwords; the
+                password given here only unwraps the export blob (or encrypts
+                the keys for a seed-phrase import).
         wallet_id: Desired wallet ID (optional, auto-generated if not provided)
         password: Password that encrypts the imported keystore (required;
                   an empty password is rejected)

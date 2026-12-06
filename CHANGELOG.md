@@ -12,6 +12,37 @@
   balance covers a tip for every ping in the run; otherwise the tip is left out
   of both the offer and the message (#308).
 
+## 0.5.1
+
+### Security
+- `wallet_transfer_signed` fails closed without a `password`
+  (code `PASSWORD_REQUIRED`). Legacy keystores encrypted with their own
+  wallet_id are effectively unencrypted and can no longer be spent through the
+  transfer tool; re-create them from the seed phrase with a password
+  (`wallet_import`) and transfer from the new wallet (#318).
+- `wallet_transfer_signed` requires `confirm=True`. Otherwise it signs and
+  submits nothing and returns `CONFIRMATION_REQUIRED` with the
+  from/to/amount echoed back for human review; transfers are irreversible and
+  must only follow explicit human instruction (#318).
+- `wallet_transfer_signed` validates inputs before signing: non-finite or
+  non-positive amounts are rejected (`INVALID_AMOUNT`) and destination
+  addresses must match the RTC address format (`INVALID_ADDRESS`) (#318).
+
+### Fixed
+- `wallet_import` now accepts the encrypted blob `wallet_export` actually
+  returns; it previously only parsed plaintext JSON, so every export → import
+  round-trip failed (#318).
+- `wallet_import` stores exported inner keystores verbatim instead of
+  re-encrypting their ciphertext under the new password — the old
+  double-encryption silently bricked imported wallets on load.
+  Imported-from-export wallets keep their original passwords; the import
+  password only unwraps the export blob (#318).
+
+### Changed
+- `wallet_import` warns that seed phrases passed as tool arguments are
+  recorded in the host LLM's context and logs; create or import wallets via
+  the CLI for real funds (#318).
+
 ## 0.5.0
 
 ### Breaking

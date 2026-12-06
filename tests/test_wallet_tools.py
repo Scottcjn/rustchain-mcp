@@ -182,12 +182,13 @@ class TestLegacyKeystores:
         assert wallet["address"] == legacy["address"]
         assert wallet["legacy_wallet_id_key"] is True
 
-    def test_legacy_transfer_succeeds_with_warning(self, temp_keystore):
+    def test_legacy_wallet_cannot_spend_via_transfer_tool(self, temp_keystore):
+        """Keystores keyed by their wallet_id are effectively unencrypted, so
+        the transfer tool refuses them: empty password fails closed."""
         from rustchain_mcp.server import wallet_transfer_signed
 
         _write_legacy_keystore(temp_keystore, "old-sender")
         mock_response = mock.Mock()
-        # Shape of the node's real acceptance response (phase=pending + tx_hash).
         mock_response.json.return_value = {"ok": True, "phase": "pending", "tx_hash": "tx1"}
         mock_response.status_code = 200
         mock_response.raise_for_status = mock.Mock()
@@ -196,13 +197,18 @@ class TestLegacyKeystores:
             mock_client_fn.return_value.post.return_value = mock_response
             result = wallet_transfer_signed(
                 from_wallet_id="old-sender",
-                to_address="RTCrecipient0000",
+                to_address="RTC" + "c" * 40,
                 amount_rtc=1.0,
                 password="",
+                confirm=True,
             )
 
-        assert result["success"] is True
-        assert "effectively unencrypted" in result["warning"]
+        assert result["success"] is False
+        assert result["ok"] is False
+        assert result["code"] == "PASSWORD_REQUIRED"
+        assert "seed phrase" in result["hint"]
+        # Nothing was signed or submitted
+        mock_client_fn.return_value.post.assert_not_called()
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -486,6 +492,56 @@ class TestWalletImport:
         
         assert "wallets_imported" in import_result
         assert import_result["wallets_imported"] >= 1
+
+
+# ═══════════════════════════════════════════════════════════════
+# Test: export → import round-trip (Issue #318)
+# ═══════════════════════════════════════════════════════════════
+
+class TestExportImportRoundTrip:
+    """wallet_export produces an encrypted blob; wallet_import must accept it
+    and store the inner keystores verbatim (they stay encrypted with their
+    original wallet passwords)."""
+
+    def test_encrypted_export_blob_imports_and_signs(self, temp_keystore):
+        """export → import(blob) → load with ORIGINAL password → sign → verify."""
+        created = rustchain_crypto.create_wallet("roundtrip", "original-pass")
+        blob = rustchain_crypto.export_keystore("export-pass")["encrypted_keystore"]
+
+        # Wipe the keystore, then import the encrypted blob with the export password
+        for f in temp_keystore.glob("*.json"):
+            f.unlink()
+        result = rustchain_crypto.import_wallet(blob, "", "export-pass")
+
+        assert result["wallets_imported"] == 1
+        wallet = rustchain_crypto.load_wallet("roundtrip", "original-pass")
+        assert wallet is not None
+        assert wallet["address"] == created["address"]
+        message = b"post-import signing works"
+        signature = rustchain_crypto.sign_message(message, wallet["private_key"])
+        assert rustchain_crypto.verify_signature(message, signature, wallet["public_key"])
+        # The import password only unwraps the blob; it must NOT unlock the wallet
+        assert rustchain_crypto.load_wallet("roundtrip", "export-pass") is None
+
+    def test_decrypted_export_json_stores_inner_keystores_verbatim(self, temp_keystore):
+        """Importing the decrypted export JSON must not re-encrypt the inner
+        ciphertext under the new password (that silently bricked the wallet)."""
+        rustchain_crypto.create_wallet("verbatim", "original-pass")
+        original = json.loads((temp_keystore / "verbatim.json").read_text())
+        blob = rustchain_crypto.export_keystore("export-pass")["encrypted_keystore"]
+        plaintext_json = rustchain_crypto._decrypt_data(blob, "export-pass")
+        (temp_keystore / "verbatim.json").unlink()
+
+        result = rustchain_crypto.import_wallet(plaintext_json, "", "new-import-pass")
+
+        assert result["wallets_imported"] == 1
+        stored = json.loads((temp_keystore / "verbatim.json").read_text())
+        assert stored["encrypted_private_key"] == original["encrypted_private_key"]
+        assert stored["encrypted_mnemonic"] == original["encrypted_mnemonic"]
+        assert stored["imported_from"] == "keystore"
+        # Original password still unlocks it; the import password does not
+        assert rustchain_crypto.load_wallet("verbatim", "original-pass") is not None
+        assert rustchain_crypto.load_wallet("verbatim", "new-import-pass") is None
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -950,10 +1006,11 @@ class TestMCPServerWalletTools:
 
         result = wallet_transfer_signed(
             from_wallet_id="nonexistent-wallet",
-            to_address="RTCrecipient",
+            to_address="RTC" + "c" * 40,
             amount_rtc=5.0,
-            password="",
+            password="some-pass",
             memo="test",
+            confirm=True,
         )
 
         assert isinstance(result, dict)
@@ -984,10 +1041,11 @@ class TestMCPServerWalletTools:
 
             result = wallet_transfer_signed(
                 from_wallet_id="sender-wallet",
-                to_address="RTCrecipient0000",
+                to_address="RTC" + "c" * 40,
                 amount_rtc=10.0,
                 password="test-pass",
                 memo="bounty payment",
+                confirm=True,
             )
 
         assert isinstance(result, dict)
