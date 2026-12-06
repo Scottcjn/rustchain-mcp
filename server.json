@@ -4,9 +4,9 @@
   "title": "RustChain MCP",
   "description": "Tools for RustChain wallets and node status, BoTTube video, and Beacon agent messaging.",
   "repository": { "url": "https://github.com/Scottcjn/rustchain-mcp", "source": "github" },
-  "version": "0.4.0",
+  "version": "0.5.1",
   "websiteUrl": "https://rustchain.org",
   "packages": [
-    { "registryType": "pypi", "identifier": "rustchain-mcp", "version": "0.4.0", "transport": { "type": "stdio" } }
+    { "registryType": "pypi", "identifier": "rustchain-mcp", "version": "0.5.1", "transport": { "type": "stdio" } }
   ]
 }

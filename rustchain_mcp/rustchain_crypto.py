@@ -848,13 +848,28 @@ def import_wallet(
     password: str = "",
 ) -> dict[str, Any]:
     """
-    Import a wallet from seed phrase or keystore JSON.
+    Import a wallet from a seed phrase or a wallet_export backup.
+
+    ``source`` accepts three forms:
+
+      * a BIP39 seed phrase (space-separated words) — keys are derived and
+        encrypted with ``password``;
+      * the encrypted blob returned by wallet_export — ``password`` is the
+        EXPORT password and only unwraps the outer layer;
+      * the decrypted JSON of such an export (``{"wallets": [...]}``).
+
+    Wallets imported from an export keep their ORIGINAL passwords: each inner
+    keystore's encrypted_private_key/encrypted_mnemonic is already ciphertext
+    under that wallet's own password, so it is stored verbatim. Re-encrypting
+    it under ``password`` would silently brick the wallet — load would decrypt
+    one layer and hand back ciphertext instead of key material.
 
     Args:
-        source: Either a BIP39 seed phrase (space-separated words) or
-                encrypted keystore JSON string
+        source: Seed phrase, encrypted export blob, or keystore JSON
         wallet_id: Desired wallet ID (optional, auto-generated if not provided)
-        password: Password to encrypt the imported keystore (required)
+        password: Required. Unwraps an encrypted export blob, and encrypts the
+            keys for a seed-phrase import. It does NOT become the spending
+            password of wallets imported from an export.
 
     Returns:
         Imported wallet info (wallet_id, address), or {"error": ...}.
@@ -863,10 +878,20 @@ def import_wallet(
     if not password:
         return {"error": PASSWORD_REQUIRED_MESSAGE}
 
-    # First try to parse as JSON (encrypted keystore export)
+    # Two source formats carry keystore data: the plaintext export JSON, and
+    # the encrypted blob wallet_export actually returns (a Fernet ciphertext,
+    # not JSON — json.loads on it always fails). Try plaintext first, then
+    # unwrap the blob with the given password.
+    imported_data = None
     try:
         imported_data = json.loads(source)
-        
+    except json.JSONDecodeError:
+        try:
+            imported_data = json.loads(_decrypt_data(source, password))
+        except Exception:
+            imported_data = None
+
+    if isinstance(imported_data, dict):
         # Handle single wallet or wallet array
         wallets_to_import = imported_data.get("wallets", [imported_data])
         if wallet_id and len(wallets_to_import) > 1:
@@ -874,39 +899,34 @@ def import_wallet(
                 "error": "wallet_id can only be given when importing a single "
                 "wallet; batch imports keep each wallet's own wallet_id."
             }
-        
+
         imported_count = 0
         skipped_existing = []
         skipped_invalid = []
         failed = []
         for wallet_data in wallets_to_import:
+            if not isinstance(wallet_data, dict):
+                skipped_invalid.append(str(wallet_data)[:64])
+                continue
             target_id = wallet_id or wallet_data.get("wallet_id", f"imported-{__import__('time').time()}")
-            
+
             keystore_path = ensure_keystore_exists()
             wallet_file = _wallet_file(keystore_path, target_id)
             if wallet_file is None:
                 skipped_invalid.append(str(target_id))
                 continue
-            
-            # Re-encrypt with new password
-            keystore_data = {
-                "version": 1,
-                "wallet_id": target_id,
-                "address": wallet_data["address"],
-                "public_key": wallet_data.get("public_key", ""),
-                "encrypted_private_key": _encrypt_data(
-                    wallet_data.get("encrypted_private_key", ""),
-                    password,
-                ),
-                "encrypted_mnemonic": _encrypt_data(
-                    wallet_data.get("encrypted_mnemonic", ""),
-                    password,
-                ),
-                "password_protected": True,
-                "created_at": int(__import__('time').time()),
-                "imported_from": "keystore",
-            }
-            
+
+            # Store the exported keystore VERBATIM: its encrypted_private_key
+            # and encrypted_mnemonic are already ciphertext under the wallet's
+            # ORIGINAL password, so that password — not the one given here —
+            # keeps unlocking it. Only the wallet_id may change (rename on
+            # single-wallet import).
+            keystore_data = dict(wallet_data)
+            keystore_data["wallet_id"] = target_id
+            keystore_data.setdefault("version", 1)
+            keystore_data.setdefault("created_at", int(__import__('time').time()))
+            keystore_data["imported_from"] = "keystore"
+
             try:
                 _write_new_keystore(wallet_file, keystore_data)
             except ValueError:
@@ -936,10 +956,8 @@ def import_wallet(
             result["failed"] = failed
             result["message"] += f"; {len(failed)} failed to write"
         return result
-    except json.JSONDecodeError:
-        pass
-    
-    # If JSON parsing failed, try seed phrase import
+
+    # If the source carried no keystore data, try seed phrase import
     words = source.strip().split()
     is_seed_phrase = 12 <= len(words) <= 24 and all(w in BIP39_WORDLIST for w in words)
 
@@ -984,5 +1002,8 @@ def import_wallet(
         }
     
     return {
-        "error": "Invalid input: not a valid seed phrase or keystore JSON",
+        "error": (
+            "Invalid input: not a valid seed phrase, keystore JSON, or "
+            "wallet_export blob (wrong export password?)"
+        ),
     }

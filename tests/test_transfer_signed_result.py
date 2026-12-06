@@ -52,6 +52,7 @@ def _transfer(handler):
             amount_rtc=2.0,
             password="pw-result",
             memo="m",
+            confirm=True,
         )
 
 
@@ -219,9 +220,95 @@ def test_wrong_password_result_has_success_key(sender):
             to_address=TO,
             amount_rtc=2.0,
             password="wrong-password",
+            confirm=True,
         )
 
     assert result["success"] is False
     assert result["ok"] is False
     assert result["outcome_unknown"] is False
     assert "not found or incorrect password" in result["error"]
+
+
+# --- Transfer authorization and input validation (issue #318) ----------------
+
+
+def _transfer_expecting_nothing_sent(**kwargs):
+    """Run wallet_transfer_signed with mocks that fail if anything is signed
+    or submitted, and return the tool result."""
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: pytest.fail("nothing may be sent for a rejected transfer")
+    ))
+    with (
+        mock.patch.object(server, "get_client", return_value=client),
+        mock.patch.object(
+            server.rustchain_crypto, "sign_message",
+            side_effect=AssertionError("nothing may be signed for a rejected transfer"),
+        ) as sign_mock,
+    ):
+        args = {
+            "from_wallet_id": "result-sender",
+            "to_address": TO,
+            "amount_rtc": 2.0,
+            "password": "pw-result",
+        }
+        args.update(kwargs)
+        result = _raw(server.wallet_transfer_signed)(**args)
+    return result, sign_mock
+
+
+def test_confirm_false_signs_and_submits_nothing(sender):
+    result, sign_mock = _transfer_expecting_nothing_sent()
+
+    assert result["success"] is False
+    assert result["ok"] is False
+    assert result["code"] == "CONFIRMATION_REQUIRED"
+    # The would-be transfer is echoed so the caller can present it for review
+    assert result["from_wallet_id"] == "result-sender"
+    assert result["to_address"] == TO
+    assert result["amount_rtc"] == 2.0
+    assert "irreversible" in result["message"]
+    assert "explicit human instruction" in result["message"]
+    sign_mock.assert_not_called()
+
+
+def test_empty_password_fails_closed(sender):
+    result, sign_mock = _transfer_expecting_nothing_sent(password="", confirm=True)
+
+    assert result["success"] is False
+    assert result["ok"] is False
+    assert result["code"] == "PASSWORD_REQUIRED"
+    assert "seed phrase" in result["hint"]
+    sign_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_amount", [-1, 0, float("nan"), float("inf"), float("-inf")])
+def test_invalid_amount_rejected_before_signing(sender, bad_amount):
+    result, sign_mock = _transfer_expecting_nothing_sent(
+        amount_rtc=bad_amount, confirm=True
+    )
+
+    assert result["success"] is False
+    assert result["ok"] is False
+    assert result["code"] == "INVALID_AMOUNT"
+    assert result["outcome_unknown"] is False
+    sign_mock.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_address", [
+    "RTCrecipient0000",      # too short
+    "RTC" + "c" * 39,        # one char short
+    "RTC" + "g" * 40,        # non-hex
+    "rtc" + "c" * 40,        # wrong prefix case
+    "0x" + "c" * 40,         # not an RTC address
+    "",
+])
+def test_invalid_address_rejected_before_signing(sender, bad_address):
+    result, sign_mock = _transfer_expecting_nothing_sent(
+        to_address=bad_address, confirm=True
+    )
+
+    assert result["success"] is False
+    assert result["ok"] is False
+    assert result["code"] == "INVALID_ADDRESS"
+    assert result["outcome_unknown"] is False
+    sign_mock.assert_not_called()

@@ -95,6 +95,7 @@ def _run_transfer(temp_keystore, memo="", amount_rtc=1.5):
             amount_rtc=amount_rtc,
             password="fmt-pass",
             memo=memo,
+            confirm=True,
         )
     return captured["payload"]
 
