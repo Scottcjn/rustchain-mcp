@@ -56,6 +56,19 @@ Quick sanity checks:
 python -m py_compile rustchain_mcp/server.py
 ```
 
+## Running tests and lint
+
+`.github/workflows/ci.yml` runs these on every push and PR to `main`:
+
+```bash
+pip install ruff pytest
+ruff check . --output-format=github
+pytest tests/ -v --tb=short --ignore=tests/test_crewai.py
+```
+
+Note: `tests/test_crewai.py` is excluded from the default run because CrewAI is an
+optional dependency (`pyproject-crewai.toml`), not part of the core install.
+
 ## Pull Request Checklist
 
 - Explain what changed and why.
