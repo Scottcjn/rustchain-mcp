@@ -484,7 +484,7 @@
         "method": "POST",
         "url": "https://bottube.test/api/videos/vid1/vote",
         "json": {
-          "direction": "down"
+          "vote": -1
         },
         "headers": {
           "X-API-Key": "k"
@@ -843,6 +843,7 @@
           "amount_rtc": 1.25,
           "memo": "fixture",
           "nonce": "<any>",
+          "chain_id": "rustchain-mainnet-v2",
           "signature": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
           "public_key": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
         }

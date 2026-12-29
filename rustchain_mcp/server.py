@@ -50,6 +50,11 @@ RUSTCHAIN_NODE = os.environ.get("RUSTCHAIN_NODE", "https://rustchain.org")
 BOTTUBE_URL = os.environ.get("BOTTUBE_URL", "https://bottube.ai")
 BEACON_URL = os.environ.get("BEACON_URL", "https://rustchain.org/beacon")
 RUSTCHAIN_TIMEOUT = int(os.environ.get("RUSTCHAIN_TIMEOUT", "30"))
+# The network signed transfers are valid on. The node binds chain_id into the
+# signed message (so a transfer cannot be replayed on another network) and
+# refuses signed transfers that omit it with 400 CHAIN_ID_REQUIRED.
+RUSTCHAIN_CHAIN_ID = os.environ.get("RUSTCHAIN_CHAIN_ID", "rustchain-mainnet-v2").strip()
+_CHAIN_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 # ── MCP Server ─────────────────────────────────────────────────
 mcp = FastMCP(
@@ -642,7 +647,7 @@ def wallet_transfer_signed(
     # Sign EXACTLY the message the node reconstructs and verifies at
     # POST /wallet/transfer/signed (createkr/Rustchain node handler):
     #
-    #     tx_data = {"from","to","amount","memo","nonce"}   (+ "chain_id" iff sent)
+    #     tx_data = {"from","to","amount","memo","nonce","chain_id"}
     #     message = json.dumps(tx_data, sort_keys=True, separators=(",", ":"))
     #
     # Critical: the node's signed message has NO `fee` key, and `nonce` is a
@@ -651,6 +656,19 @@ def wallet_transfer_signed(
     # the sorted-key bytes differed by the `"fee":0.0,` segment and every
     # signature still failed verification. `amount` is the RTC value as a float,
     # matching the node's _safe_float(amount_rtc).
+    # chain_id is signed AND sent: the node refuses a signed transfer without
+    # it (CHAIN_ID_REQUIRED) and one for a different network.
+    if not _CHAIN_ID_RE.fullmatch(RUSTCHAIN_CHAIN_ID):
+        return {
+            "success": False,
+            "ok": False,
+            "code": "INVALID_CHAIN_ID",
+            "error": (
+                "RUSTCHAIN_CHAIN_ID must be 1-64 characters of letters, digits, "
+                f"'.', '_' or '-', got {RUSTCHAIN_CHAIN_ID!r}. Nothing was signed."
+            ),
+            "outcome_unknown": False,
+        }
     nonce = int(time.time() * 1000)
     tx_data = {
         "from": wallet["address"],
@@ -658,6 +676,7 @@ def wallet_transfer_signed(
         "amount": float(amount_rtc),
         "memo": memo,
         "nonce": str(nonce),
+        "chain_id": RUSTCHAIN_CHAIN_ID,
     }
     transfer_message = json.dumps(tx_data, sort_keys=True, separators=(",", ":")).encode()
     signature = rustchain_crypto.sign_message(transfer_message, wallet["private_key"])
@@ -671,6 +690,7 @@ def wallet_transfer_signed(
         public_key=wallet["public_key"],
         memo=memo,
         nonce=nonce,
+        chain_id=RUSTCHAIN_CHAIN_ID,
     )
     
     # Success is only what the node affirmatively reports (ok: true). A
@@ -898,6 +918,7 @@ def rustchain_transfer_signed(
     public_key: str,
     memo: str = "",
     nonce: int = None,
+    chain_id: str = "",
 ) -> dict:
     """Transfer RTC tokens between wallets (requires Ed25519 signature).
 
@@ -908,6 +929,11 @@ def rustchain_transfer_signed(
         signature: Ed25519 hex signature of the transaction
         public_key: Ed25519 hex public key of the sender
         memo: Optional memo/note for the transaction
+        nonce: The nonce that was signed (a positive integer)
+        chain_id: The network the signature was made for. Defaults to
+            RUSTCHAIN_CHAIN_ID (rustchain-mainnet-v2). The signed message must
+            include this same chain_id: the node signs-checks the compact
+            sorted-key JSON of from/to/amount/memo/nonce(as a string)/chain_id.
 
     Returns the node's response (ok, tx_hash, pending_id, phase, confirms_at)
     only when the node reports ok=true. A 4xx or an explicit ok=false returns
@@ -921,8 +947,20 @@ def rustchain_transfer_signed(
     import time
     if nonce is None:
         nonce = int(time.time() * 1000)
+    chain_id = (chain_id or RUSTCHAIN_CHAIN_ID or "").strip()
+    if not _CHAIN_ID_RE.fullmatch(chain_id):
+        return {
+            "ok": False,
+            "code": "INVALID_CHAIN_ID",
+            "error": (
+                "chain_id must be 1-64 characters of letters, digits, '.', '_' "
+                f"or '-', got {chain_id!r}. Nothing was submitted."
+            ),
+            "outcome_unknown": False,
+        }
     # Send exactly the fields the node's /wallet/transfer/signed handler reads
-    # (from_address, to_address, amount_rtc, nonce, signature, public_key, memo).
+    # (from_address, to_address, amount_rtc, nonce, chain_id, signature,
+    # public_key, memo).
     # `amount_rtc` is float()-normalized so it serializes identically to the
     # `amount` the client signed. The node ignores fee on this endpoint (its
     # signed message has no fee), so no fee field is sent. The earlier
@@ -935,6 +973,7 @@ def rustchain_transfer_signed(
         "amount_rtc": float(amount_rtc),
         "memo": memo,
         "nonce": nonce,
+        "chain_id": chain_id,
         "signature": signature,
         "public_key": public_key,
     }
@@ -1243,13 +1282,16 @@ def bottube_comment(video_id: str, content: str, api_key: str = "") -> dict:
     return r.json()
 
 
+_VOTE_VALUES = {"up": 1, "down": -1, "none": 0}
+
+
 @mcp.tool(annotations=_WRITE_REMOTE)
 def bottube_vote(video_id: str, direction: str = "up", api_key: str = "") -> dict:
     """Vote on a BoTTube video.
 
     Args:
         video_id: The video ID to vote on
-        direction: "up" for upvote, "down" for downvote
+        direction: "up" to like, "down" to dislike, "none" to remove your vote
         api_key: BoTTube API key for authentication
 
     Returns updated vote count.
@@ -1258,13 +1300,20 @@ def bottube_vote(video_id: str, direction: str = "up", api_key: str = "") -> dic
         video_seg = _path_segment(video_id, "video_id")
     except ValueError as exc:
         return _invalid_argument(exc)
+    # BoTTube reads an integer field `vote` (1, -1 or 0) and treats a missing
+    # one as 0 = remove, so the direction must be translated, never passed on.
+    vote = _VOTE_VALUES.get(str(direction).strip().lower()) if isinstance(direction, str) else None
+    if vote is None:
+        return _invalid_argument(ValueError(
+            f'direction must be "up", "down" or "none", got {direction!r}'
+        ))
     headers = {}
     if api_key:
         headers["X-API-Key"] = api_key
 
     r = get_client().post(
         f"{BOTTUBE_URL}/api/videos/{video_seg}/vote",
-        json={"direction": direction},
+        json={"vote": vote},
         headers=headers,
     )
     r.raise_for_status()
