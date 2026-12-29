@@ -352,6 +352,7 @@ parse `--api-key` or `--network` command-line arguments.
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `RUSTCHAIN_NODE` | `https://rustchain.org` | RustChain node base URL. Pointing this at a bare node IP requires `RUSTCHAIN_TLS_VERIFY=false` or a CA bundle, because the node certificate is issued for a hostname |
+| `RUSTCHAIN_CHAIN_ID` | `rustchain-mainnet-v2` | Network that signed transfers are bound to. It is signed and sent with every signed transfer; the node refuses one without it or for another network. |
 | `RUSTCHAIN_TIMEOUT` | `30` | Timeout for regular MCP HTTP tools |
 | `RUSTCHAIN_TLS_VERIFY` | `true` | Set false only for a trusted self-signed test node |
 | `RUSTCHAIN_CA_BUNDLE` | unset | CA bundle path; takes precedence over TLS verify |

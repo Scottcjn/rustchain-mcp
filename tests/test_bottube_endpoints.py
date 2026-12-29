@@ -90,6 +90,22 @@ def test_vote_path_and_xapikey(rec):
     assert headers.get("X-API-Key") == "secret"
 
 
+@pytest.mark.parametrize("direction,vote", [("up", 1), ("down", -1), ("none", 0), (" UP ", 1)])
+def test_vote_sends_the_integer_field_bottube_reads(rec, direction, vote):
+    """BoTTube reads integer `vote`; a body without it means 0 = remove the vote."""
+    srv.bottube_vote("vid123", direction, api_key="secret")
+    _, _, body, _ = _last(rec)
+    assert body == {"vote": vote}
+    assert type(body["vote"]) is int
+
+
+@pytest.mark.parametrize("direction", ["sideways", "", "1", None, 1])
+def test_vote_refuses_an_unknown_direction_without_a_request(rec, direction):
+    result = srv.bottube_vote("vid123", direction, api_key="secret")
+    assert result["ok"] is False and result["code"] == "INVALID_ARGUMENT"
+    assert rec.calls == []
+
+
 def test_no_dead_v1_paths_anywhere(rec):
     """Exercise every read tool; none may target the dead /api/v1/* namespace."""
     srv.bottube_search("x")

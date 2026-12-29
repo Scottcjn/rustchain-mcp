@@ -157,3 +157,41 @@ def test_with_fee_key_would_not_verify(temp_keystore):
     assert not rustchain_crypto.verify_signature(
         bad_msg, payload["signature"], payload["public_key"]
     ), "signature must NOT verify against a message that adds a fee field"
+
+
+def test_chain_id_is_signed_and_sent(temp_keystore):
+    """The node refuses a signed transfer without chain_id (CHAIN_ID_REQUIRED)."""
+    payload = _run_transfer(temp_keystore, memo="chain")
+    assert payload["chain_id"] == server.RUSTCHAIN_CHAIN_ID == "rustchain-mainnet-v2"
+    assert json.loads(_node_reconstruct(payload))["chain_id"] == "rustchain-mainnet-v2"
+    assert rustchain_crypto.verify_signature(
+        _node_reconstruct(payload), payload["signature"], payload["public_key"]
+    )
+
+
+def test_signature_does_not_verify_for_another_chain(temp_keystore):
+    payload = _run_transfer(temp_keystore)
+    for other in ({**payload, "chain_id": "rustchain-testnet-v2"},
+                  {k: v for k, v in payload.items() if k != "chain_id"}):
+        assert not rustchain_crypto.verify_signature(
+            _node_reconstruct(other), other["signature"], other["public_key"]
+        )
+
+
+def test_configured_chain_id_is_used(temp_keystore):
+    with mock.patch.object(server, "RUSTCHAIN_CHAIN_ID", "rustchain-testnet-v2"):
+        payload = _run_transfer(temp_keystore)
+    assert payload["chain_id"] == "rustchain-testnet-v2"
+    assert rustchain_crypto.verify_signature(
+        _node_reconstruct(payload), payload["signature"], payload["public_key"]
+    )
+
+
+def test_malformed_chain_id_submits_nothing():
+    with mock.patch("rustchain_mcp.server.get_client") as gc:
+        result = _raw_tool(server.rustchain_transfer_signed)(
+            from_address="RTC" + "a" * 40, to_address="RTC" + "b" * 40, amount_rtc=1.0,
+            signature="ab" * 64, public_key="cd" * 32, nonce=5, chain_id="main net!",
+        )
+    assert result["ok"] is False and result["code"] == "INVALID_CHAIN_ID"
+    gc.assert_not_called()
