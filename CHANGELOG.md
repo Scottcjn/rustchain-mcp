@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.5.2
+
+First PyPI release since 0.4.0; 0.5.1 was never published, so its changes ship here too.
+
 ### Fixed
 - The evangelist agent no longer publishes made-up numbers. When live node
   or BoTTube stats can't be fetched (error, non-200, missing field), the stats
@@ -11,6 +15,16 @@
 - Beacon pings only offer the 5 RTC first-call tip when the agent wallet's live
   balance covers a tip for every ping in the run; otherwise the tip is left out
   of both the offer and the message (#308).
+- Signed transfers now sign and send `chain_id`. The node binds it into the
+  signed message to stop a transfer being replayed on another network, and
+  refuses signed transfers without it once its compatibility switch is off.
+  The value comes from `RUSTCHAIN_CHAIN_ID` (default `rustchain-mainnet-v2`)
+  or the new `chain_id` argument of `rustchain_transfer_signed`; a malformed
+  value returns `INVALID_CHAIN_ID` before anything is signed or sent (#324).
+- `bottube_vote` sends the integer `vote` field BoTTube reads (`1`, `-1`, `0`).
+  It used to post `{"direction": ...}`, which BoTTube treated as "remove
+  vote", so every vote did nothing. `direction` now accepts `"up"`, `"down"`
+  and `"none"`; anything else returns `INVALID_ARGUMENT` (#324).
 
 ## 0.5.1
 
