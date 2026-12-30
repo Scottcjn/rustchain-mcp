@@ -496,6 +496,7 @@ stderr in its own log location.
 
 - 📖 **Documentation:** [rustchain.org](https://rustchain.org)
 - 💬 **Discord:** [RustChain Community](https://discord.gg/rustchain)
+- 📺 **YouTube:** [Elyan Labs](https://www.youtube.com/@SophiaElyalabs)
 - 🐛 **Issues:** [GitHub Issues](https://github.com/Scottcjn/Rustchain/issues)
 - 💰 **Bounties:** [Complete documentation bounties for RTC rewards](https://github.com/Scottcjn/rustchain-bounties)
 
