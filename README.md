@@ -5,6 +5,8 @@
 [![BCOS Certified](https://img.shields.io/badge/BCOS-Certified_Open_Source-blue)](https://github.com/Scottcjn/Rustchain)
 [![PyPI](https://img.shields.io/pypi/v/rustchain-mcp)](https://pypi.org/project/rustchain-mcp/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-scottcjn-rustchain-mcp-b9e0e219/badge.svg)](https://www.tensorblock.co/mcp/servers/github-scottcjn-rustchain-mcp-b9e0e219)
+
 
 <!-- mcp-name: io.github.Scottcjn/rustchain-mcp -->
 
